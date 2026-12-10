@@ -1,0 +1,284 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Object Mart Kiosk v9.1</title>
+    <!-- Supabase CDN -->
+    <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+    <style>
+        :root {
+            --bg: #000;
+            --text: #fff;
+            --border: 2px solid #fff;
+            --paper: #fff;
+            --paper-text: #000;
+        }
+        *, *::before, *::after { box-sizing: border-box; }
+        body {
+            margin: 0;
+            background: var(--bg);
+            color: var(--text);
+            font-family: 'Courier New', Courier, monospace;
+            text-transform: uppercase;
+            overflow-x: hidden;
+        }
+        .kiosk-container {
+            display: grid;
+            grid-template-columns: 1fr;
+            min-height: 100dvh;
+        }
+        @media (min-width: 768px) {
+            .kiosk-container { grid-template-columns: 1fr 400px; }
+        }
+
+        /* Inventory Side */
+        .inventory-side {
+            padding: 2rem;
+            border-right: var(--border);
+            display: flex;
+            flex-direction: column;
+        }
+        .header {
+            border-bottom: var(--border);
+            padding-bottom: 1rem;
+            margin-bottom: 2rem;
+        }
+        .status-bar { font-size: 0.8rem; opacity: 0.7; margin-bottom: 0.5rem; }
+        .grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+            gap: 1rem;
+        }
+        .item-box {
+            border: var(--border);
+            padding: 1rem;
+            text-align: center;
+            cursor: pointer;
+            transition: all 0.1s;
+        }
+        .item-box:active { background: #fff; color: #000; transform: scale(0.95); }
+        .item-icon { width: 64px; height: 64px; margin: 0 auto 0.5rem; }
+        .pixel-art { width: 100%; height: 100%; image-rendering: pixelated; fill: currentColor; }
+
+        /* Receipt Side */
+        .receipt-side {
+            background: #111;
+            padding: 2rem;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+        }
+        .receipt-paper {
+            background: var(--paper);
+            color: var(--paper-text);
+            width: 100%;
+            max-width: 320px;
+            padding: 1.5rem;
+            min-height: 400px;
+            box-shadow: 0 10px 30px rgba(0,0,0,0.5);
+            position: relative;
+        }
+        .receipt-paper::after {
+            content: '';
+            position: absolute;
+            bottom: -10px; left: 0; width: 100%; height: 10px;
+            background: linear-gradient(135deg, var(--paper) 5px, transparent 0) 0 5px,
+                        linear-gradient(45deg, var(--paper) 5px, transparent 0) 0 5px;
+            background-size: 10px 10px;
+        }
+        .receipt-table { width: 100%; border-collapse: collapse; font-size: 0.9rem; margin-top: 1rem; }
+        .receipt-table th { text-align: left; border-bottom: 1px dashed #000; padding-bottom: 0.5rem; }
+        .receipt-table td { padding: 0.5rem 0; }
+        .total-row { border-top: 2px solid #000; margin-top: 1rem; padding-top: 1rem; font-weight: bold; font-size: 1.2rem; display: flex; justify-content: space-between; }
+        
+        .print-btn {
+            margin-top: 2rem;
+            background: #fff;
+            color: #000;
+            border: none;
+            padding: 1rem 2rem;
+            font-family: inherit;
+            font-weight: bold;
+            cursor: pointer;
+            width: 100%;
+            max-width: 320px;
+        }
+        .print-btn:disabled { opacity: 0.3; cursor: not-allowed; }
+
+        @media print {
+            .inventory-side, .print-btn { display: none; }
+            .receipt-side { background: white; padding: 0; }
+            .receipt-paper { box-shadow: none; border: 1px solid #eee; }
+        }
+    </style>
+</head>
+<body>
+
+<div class="kiosk-container">
+    <main class="inventory-side">
+        <div class="header">
+            <div class="status-bar" id="sys-status">INITIALIZING SYSTEM...</div>
+            <h1 style="margin:0">OBJECT MART</h1>
+        </div>
+        <div class="grid" id="inventory">
+            <!-- Items injected by JS -->
+        </div>
+    </main>
+
+    <aside class="receipt-side">
+        <div class="receipt-paper" id="receipt">
+            <div style="text-align:center; border-bottom:1px solid #000; padding-bottom:0.5rem">
+                <strong>OBJECT MART</strong><br>
+                STORE #0042<br>
+                <span id="receipt-date"></span>
+            </div>
+            <div id="receipt-content">
+                <p style="text-align:center; opacity:0.5; margin-top:2rem">SCAN ITEMS</p>
+            </div>
+            <div id="receipt-summary" style="display:none">
+                <div class="total-row">
+                    <span>TOTAL</span>
+                    <span id="total-price">$0.00</span>
+                </div>
+            </div>
+        </div>
+        <button class="print-btn" id="print-action" disabled onclick="handleCheckout()">Print Receipt</button>
+    </aside>
+</div>
+
+<script>
+    // --- DATABASE CONFIG ---
+    const SUPABASE_URL = 'https://tcmpocajmelmuuasflek.supabase.co';
+    const SUPABASE_KEY = 'sb_publishable_HKqESZ8oAqXhyMKR4P8xMw_GhXdBl5S';
+    
+    let supabase = null;
+    try {
+        if (typeof window.supabase !== 'undefined') {
+            supabase = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
+        }
+    } catch (e) {
+        console.error("Supabase Initialization Failed:", e);
+    }
+
+    const icons = {
+        generic: `<svg viewBox="0 0 16 16" class="pixel-art"><path d="M2 2h12v12H2V2zm1 1v10h10V3H3z"/></svg>`,
+        clock: `<svg viewBox="0 0 16 16" class="pixel-art"><path d="M6 0h4v1H6V0zm5 1h1v1h-1V1zM5 1h1v1H5V1zM3 3h1v1H3V3zm10 0h1v1h-1V3zM1 5h1v1H1V5zm14 0h1v1h-1V5zM0 6h1v4H0V6zm15 0h1v4h-1V6zM1 10h1v1H1v-1zm14 0h1v1h-1v-1zM3 12h1v1H3v-1zm10 0h1v1h-1v-1zM5 14h1v1H5v-1zm10 0h1v1h-1v-1zM6 15h4v1H6v-1zM7 4h2v5H7V4zm2 5h3v2H9V9z"/></svg>`,
+        kettle: `<svg viewBox="0 0 16 16" class="pixel-art"><path d="M5 2h6v1H5V2zm7 1h1v3h-1V3zM4 3h1v3H4V3zM3 6h10v1H3V6zm-1 1h1v7H2V7zm12 0h1v4h-1V7zm-2 7H4v1h8v-1zm1-3h2v1h-2v-1zM0 8h2v1H0V8z"/></svg>`
+    };
+
+    const MasterInventory = [
+        { id: 'kettle', icon: icons.kettle, label: 'Kettle', price: 24.50, shifts: ['morning'] },
+        { id: 'clock', icon: icons.clock, label: 'Wall Clock', price: 12.00, shifts: ['morning', 'afternoon', 'evening'] },
+        { id: 'object-a', icon: icons.generic, label: 'Utility Box', price: 4.50, shifts: ['morning', 'afternoon'] },
+        { id: 'object-b', icon: icons.generic, label: 'Media Disk', price: 8.99, shifts: ['afternoon', 'evening'] }
+    ];
+
+    let cart = {};
+
+    function updateSystem() {
+        const now = new Date();
+        const hour = now.getHours();
+        let shift = 'evening';
+        if (hour >= 7 && hour < 12) shift = 'morning';
+        else if (hour >= 12 && hour < 17) shift = 'afternoon';
+
+        const statusEl = document.getElementById('sys-status');
+        if (statusEl) statusEl.innerText = `STATUS: ONLINE | SHIFT: ${shift} | ${now.toLocaleTimeString()}`;
+        
+        const dateEl = document.getElementById('receipt-date');
+        if (dateEl) dateEl.innerText = now.toLocaleString();
+        
+        renderInventory(shift);
+    }
+
+    function renderInventory(shift) {
+        const grid = document.getElementById('inventory');
+        if (!grid) return;
+        grid.innerHTML = '';
+        MasterInventory.filter(i => i.shifts.includes(shift)).forEach(item => {
+            const el = document.createElement('div');
+            el.className = 'item-box';
+            el.innerHTML = `<div class="item-icon">${item.icon}</div><div>${item.label}</div><div>$${item.price.toFixed(2)}</div>`;
+            el.onclick = () => addToCart(item);
+            grid.appendChild(el);
+        });
+    }
+
+    function addToCart(item) {
+        if (cart[item.id]) cart[item.id].qty++;
+        else cart[item.id] = { ...item, qty: 1 };
+        renderReceipt();
+    }
+
+    function renderReceipt() {
+        const content = document.getElementById('receipt-content');
+        const summary = document.getElementById('receipt-summary');
+        const btn = document.getElementById('print-action');
+        const items = Object.values(cart);
+
+        if (items.length === 0) {
+            content.innerHTML = '<p style="text-align:center; opacity:0.5; margin-top:2rem">SCAN ITEMS</p>';
+            summary.style.display = 'none';
+            btn.disabled = true;
+            return;
+        }
+
+        let html = '<table class="receipt-table"><tr><th>ITEM</th><th>QTY</th><th style="text-align:right">PRICE</th></tr>';
+        let total = 0;
+        items.forEach(i => {
+            const sub = i.price * i.qty;
+            total += sub;
+            html += `<tr><td>${i.label}</td><td>${i.qty}</td><td style="text-align:right">$${sub.toFixed(2)}</td></tr>`;
+        });
+        content.innerHTML = html + '</table>';
+        document.getElementById('total-price').innerText = `$${total.toFixed(2)}`;
+        summary.style.display = 'block';
+        btn.disabled = false;
+    }
+
+    async function handleCheckout() {
+        const total = Object.values(cart).reduce((s, i) => s + (i.price * i.qty), 0);
+        
+        // Prepare simple item list for DB (avoiding SVG bloat)
+        const simplifiedItems = Object.values(cart).map(i => ({
+            label: i.label,
+            qty: i.qty,
+            price: i.price
+        }));
+
+        const transactionData = {
+            store_id: 'OM-0042',
+            total_amount: total,
+            items: simplifiedItems,
+            timestamp: new Date().toISOString()
+        };
+
+        console.log('Syncing Transaction...', transactionData);
+
+        // 1. Database Sync (Async)
+        if (supabase) {
+            supabase.from('transactions').insert([transactionData]).then(({ error }) => {
+                if (error) console.error('Cloud Sync Error:', error.message);
+                else console.log('Saved to Supabase.');
+            });
+        }
+
+        // 2. Physical Action
+        window.print();
+
+        // 3. System Reset
+        setTimeout(() => {
+            cart = {};
+            renderReceipt();
+        }, 1000);
+    }
+
+    window.onload = () => {
+        updateSystem();
+        setInterval(updateSystem, 10000);
+    };
+</script>
+
+</body>
+</html>
